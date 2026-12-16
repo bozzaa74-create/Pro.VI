@@ -12,8 +12,8 @@
     <!-- Google Identity Services -->
     <script src="https://accounts.google.com/gsi/client" async defer></script>
     
-    <!-- Libreria per Esportazione Excel (SheetJS XLSX) -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <!-- Libreria per Esportazione Excel (SheetJS XLSX-Style / XLSX) -->
+    <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 
     <style>
         body { 
@@ -97,11 +97,70 @@
         .input-finanziato { max-width: 220px; font-weight: bold; font-size: 1.05rem; }
         .hide { display: none !important; }
 
+        .print-report-header {
+            display: none;
+        }
+
         @media print {
+            @page {
+                size: A4 portrait;
+                margin: 12mm;
+            }
+            * {
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+            }
             .d-print-none { display: none !important; }
-            body { background: white !important; }
-            .table-container { box-shadow: none !important; border: 1px solid #dee2e6; break-inside: avoid; }
+            body { background: white !important; padding-bottom: 0 !important; font-size: 11px; }
+            .container-fluid { padding: 0 !important; margin: 0 !important; }
+            .print-report-header {
+                display: block !important;
+                border-bottom: 2px solid #1e293b;
+                padding-bottom: 10px;
+                margin-bottom: 14px;
+            }
+            .table-container {
+                box-shadow: none !important;
+                border: 1px solid #cbd5e1 !important;
+                border-radius: 8px !important;
+                padding: 12px !important;
+                margin-bottom: 14px !important;
+                break-inside: avoid;
+                page-break-inside: avoid;
+            }
             .tab-pane { display: block !important; opacity: 1 !important; visibility: visible !important; }
+            .table thead th {
+                background-color: #1e293b !important;
+                color: #ffffff !important;
+                border-color: #1e293b !important;
+            }
+            .table tfoot tr.table-secondary td,
+            .table tfoot tr.table-secondary th {
+                background-color: #e2e8f0 !important;
+                color: #0f172a !important;
+            }
+            .table tfoot tr.table-info td {
+                background-color: #cff4fc !important;
+                color: #055160 !important;
+            }
+            .table tfoot tr.table-warning td {
+                background-color: #fff3cd !important;
+                color: #664d03 !important;
+            }
+            .table tfoot tr.table-success td {
+                background-color: #d1e7dd !important;
+                color: #0f5132 !important;
+            }
+            .card-stat {
+                box-shadow: none !important;
+                border: 1px solid rgba(0,0,0,0.12) !important;
+            }
+            input.form-control, select.form-select {
+                border: none !important;
+                background: transparent !important;
+                padding: 0 2px !important;
+                box-shadow: none !important;
+            }
         }
 
         @media (max-width: 767.98px) {
@@ -114,7 +173,7 @@
 </head>
 <body class="pb-5">
 
-<header class="sticky-top navbar-custom p-2 shadow">
+<header class="sticky-top navbar-custom p-2 shadow d-print-none">
     <div class="container-fluid header-main-container d-flex flex-column flex-md-row justify-content-between align-items-stretch align-items-md-center gap-2">
         <!-- Riga Superiore / Titolo e Anno -->
         <div class="d-flex align-items-center justify-content-between w-100">
@@ -151,6 +210,17 @@
 </header>
 
 <div class="container-fluid px-2 px-md-4 mt-3">
+
+    <!-- INTESTAZIONE DEDICATA ALLA STAMPA / ESPORTAZIONE PDF -->
+    <div class="print-report-header">
+        <div class="d-flex justify-content-between align-items-end">
+            <div>
+                <h2 class="fw-bold text-dark mb-1 fs-4">PRO.VI — Report Gestionale e Rendicontazione</h2>
+                <div class="text-muted small" id="print-subtitle">Anno di riferimento: 2026-2027</div>
+            </div>
+            <div class="text-end text-muted small" id="print-date"></div>
+        </div>
+    </div>
 
     <!-- DASHBOARD KPI ADATTIVA -->
     <div class="row g-2 mb-3">
@@ -486,7 +556,7 @@
         </div>
 
         <!-- SCHEDA 7: GOOGLE DRIVE & CLOUD SYNC -->
-        <div class="tab-pane fade" id="cloud-pane" role="tabpanel">
+        <div class="tab-pane fade d-print-none" id="cloud-pane" role="tabpanel">
             <div class="table-container" style="max-width: 600px; margin: 0 auto;">
                 <h4 class="fw-bold text-dark mb-3 fs-5"><i class="fa-solid fa-cloud text-success me-2"></i>Sincronizzazione Google Drive</h4>
                 <p class="small text-muted">Accedi con il tuo account Google per sincronizzare tutti i dati dell'app (spese, preventivi, domotica, presenze) su tutti i tuoi dispositivi in modo sicuro e privato (`appDataFolder`).</p>
@@ -634,7 +704,6 @@
             allYearsData[currentYearKey] = getDefaultYearData();
         }
         let d = allYearsData[currentYearKey];
-        // Retrocompatibilità per vecchi salvataggi mono-finanziamento domotica
         if (!d.domoticaFinanziamenti && d.domoticaItems) {
             d.domoticaFinanziamenti = [{
                 id: 1,
@@ -691,6 +760,7 @@
         document.getElementById("percBudgetInput").value = d.budgetIniziale;
         document.getElementById("globalYearSelect").value = currentYearKey;
         document.getElementById("lavoro-subtitle").innerText = `Pianificazione presenze per l'anno ${currentYearKey}`;
+        document.getElementById("print-subtitle").innerText = `Anno di riferimento: ${currentYearKey}`;
         renderSpese();
         renderDomoticaFinanziamenti();
         renderPercentuali();
@@ -698,44 +768,404 @@
         renderMonthCalendar();
     }
 
-    // --- ESPORTAZIONE PDF E EXCEL ---
-
+    // --- ESPORTAZIONE PDF PROFESSIONALE ---
     function exportToPDF() {
+        const now = new Date();
+        document.getElementById("print-subtitle").innerText = `Anno di riferimento: ${currentYearKey}`;
+        document.getElementById("print-date").innerText = `Generato il ${now.toLocaleDateString("it-IT")} alle ${now.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" })}`;
         window.print();
     }
 
+    // --- ESPORTAZIONE EXCEL PROFESSIONALE CON STILI E COLORI ---
     function exportToExcel() {
         let d = getActiveData();
         let wb = XLSX.utils.book_new();
+        const exportDateStr = new Date().toLocaleDateString("it-IT");
 
-        let speseData = d.spese.map((s, i) => ({ "#": i + 1, "Data": s.date, "Tipo / Descrizione": s.type, "Importo (€)": s.amount }));
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(speseData), "Spese");
+        const thinBorder = {
+            top: { style: "thin", color: { rgb: "CBD5E1" } },
+            bottom: { style: "thin", color: { rgb: "CBD5E1" } },
+            left: { style: "thin", color: { rgb: "CBD5E1" } },
+            right: { style: "thin", color: { rgb: "CBD5E1" } }
+        };
 
-        let prevData = d.preventivi.map(p => ({ "Descrizione": p.desc, "Preventivo (€)": p.prev, "Spesa Reale (€)": p.real }));
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(prevData), "Preventivi");
+        const totalBorder = {
+            top: { style: "thin", color: { rgb: "475569" } },
+            bottom: { style: "medium", color: { rgb: "1E293B" } },
+            left: { style: "thin", color: { rgb: "CBD5E1" } },
+            right: { style: "thin", color: { rgb: "CBD5E1" } }
+        };
 
+        const titleStyle = {
+            font: { name: "Calibri", sz: 14, bold: true, color: { rgb: "FFFFFF" } },
+            fill: { fgColor: { rgb: "1E293B" } },
+            alignment: { horizontal: "left", vertical: "center" }
+        };
+
+        const metaStyle = {
+            font: { name: "Calibri", sz: 10, italic: true, color: { rgb: "334155" } },
+            fill: { fgColor: { rgb: "F1F5F9" } },
+            alignment: { horizontal: "left", vertical: "center" }
+        };
+
+        const headerStyle = {
+            font: { name: "Calibri", sz: 11, bold: true, color: { rgb: "FFFFFF" } },
+            fill: { fgColor: { rgb: "0F172A" } },
+            border: thinBorder,
+            alignment: { horizontal: "center", vertical: "center", wrapText: true }
+        };
+
+        const dataTextStyle = {
+            font: { name: "Calibri", sz: 11, color: { rgb: "0F172A" } },
+            border: thinBorder,
+            alignment: { horizontal: "left", vertical: "center", wrapText: true }
+        };
+
+        const dataCenterStyle = {
+            font: { name: "Calibri", sz: 11, color: { rgb: "0F172A" } },
+            border: thinBorder,
+            alignment: { horizontal: "center", vertical: "center" }
+        };
+
+        const euroStyle = {
+            font: { name: "Calibri", sz: 11, color: { rgb: "0F172A" } },
+            numFmt: "€ #,##0.00",
+            border: thinBorder,
+            alignment: { horizontal: "right", vertical: "center" }
+        };
+
+        const percStyle = {
+            font: { name: "Calibri", sz: 11, color: { rgb: "0F172A" } },
+            numFmt: "0.0",
+            border: thinBorder,
+            alignment: { horizontal: "right", vertical: "center" }
+        };
+
+        function makeTotalRowStyle(bgHex, textHex, isCurrency = false) {
+            return {
+                font: { name: "Calibri", sz: 11, bold: true, color: { rgb: textHex } },
+                fill: { fgColor: { rgb: bgHex } },
+                numFmt: isCurrency ? "€ #,##0.00" : undefined,
+                border: totalBorder,
+                alignment: { horizontal: isCurrency ? "right" : "left", vertical: "center" }
+            };
+        }
+
+        function buildStyledSheet(sheetTitle, headers, rowsData, totalRowsConfig, colWidths) {
+            const ws = {};
+            const totalCols = headers.length;
+            const lastColLetter = XLSX.utils.encode_col(totalCols - 1);
+
+            // Riga 1: Titolo
+            ws["A1"] = { v: `PRO.VI — ${sheetTitle}`, t: "s", s: titleStyle };
+            for (let c = 1; c < totalCols; c++) {
+                ws[XLSX.utils.encode_cell({ r: 0, c })] = { v: "", t: "s", s: titleStyle };
+            }
+
+            // Riga 2: Anno e Data
+            const metaText = `Anno di riferimento: ${currentYearKey}   |   Esportato il: ${exportDateStr}`;
+            ws["A2"] = { v: metaText, t: "s", s: metaStyle };
+            for (let c = 1; c < totalCols; c++) {
+                ws[XLSX.utils.encode_cell({ r: 1, c })] = { v: "", t: "s", s: metaStyle };
+            }
+
+            // Riga 4 (indice 3): Intestazioni tabella
+            const headerRowIdx = 3;
+            headers.forEach((h, cIdx) => {
+                ws[XLSX.utils.encode_cell({ r: headerRowIdx, c: cIdx })] = {
+                    v: h.label,
+                    t: "s",
+                    s: { ...headerStyle, alignment: { ...headerStyle.alignment, horizontal: h.align || "center" } }
+                };
+            });
+
+            // Righe dati
+            let currentRowIdx = headerRowIdx + 1;
+            rowsData.forEach((rowObj, rIdx) => {
+                const zebraBg = rIdx % 2 === 1 ? "F8FAFC" : "FFFFFF";
+                const customRowBg = rowObj._rowBg || zebraBg;
+                const customRowColor = rowObj._rowColor || "0F172A";
+
+                headers.forEach((h, cIdx) => {
+                    const val = rowObj.values[cIdx];
+                    const isNum = typeof val === "number" && !isNaN(val);
+                    let cellStyle;
+
+                    if (h.type === "euro") {
+                        cellStyle = {
+                            ...euroStyle,
+                            fill: { fgColor: { rgb: customRowBg } },
+                            font: { ...euroStyle.font, color: { rgb: customRowColor }, bold: !!rowObj._bold }
+                        };
+                    } else if (h.type === "perc") {
+                        cellStyle = {
+                            ...percStyle,
+                            fill: { fgColor: { rgb: customRowBg } },
+                            font: { ...percStyle.font, color: { rgb: customRowColor }, bold: !!rowObj._bold }
+                        };
+                    } else if (h.align === "center") {
+                        cellStyle = {
+                            ...dataCenterStyle,
+                            fill: { fgColor: { rgb: customRowBg } },
+                            font: { ...dataCenterStyle.font, color: { rgb: customRowColor }, bold: !!rowObj._bold }
+                        };
+                    } else {
+                        cellStyle = {
+                            ...dataTextStyle,
+                            fill: { fgColor: { rgb: customRowBg } },
+                            font: { ...dataTextStyle.font, color: { rgb: customRowColor }, bold: !!rowObj._bold }
+                        };
+                    }
+
+                    ws[XLSX.utils.encode_cell({ r: currentRowIdx, c: cIdx })] = {
+                        v: val !== undefined && val !== null ? val : "",
+                        t: isNum ? "n" : "s",
+                        s: cellStyle
+                    };
+                });
+                currentRowIdx++;
+            });
+
+            // Righe totali / riepilogo
+            (totalRowsConfig || []).forEach(totCfg => {
+                const bg = totCfg.bg || "E2E8F0";
+                const fg = totCfg.fg || "0F172A";
+                for (let c = 0; c < totalCols; c++) {
+                    const cellSpec = totCfg.cells[c];
+                    const hasVal = cellSpec && cellSpec.v !== undefined && cellSpec.v !== null;
+                    const val = hasVal ? cellSpec.v : "";
+                    const isNum = typeof val === "number" && !isNaN(val);
+                    const align = (cellSpec && cellSpec.align) || (isNum ? "right" : (c === totalCols - 1 ? "right" : "left"));
+
+                    ws[XLSX.utils.encode_cell({ r: currentRowIdx, c })] = {
+                        v: val,
+                        t: isNum ? "n" : "s",
+                        s: {
+                            ...makeTotalRowStyle(bg, fg, isNum || (cellSpec && cellSpec.isEuro)),
+                            alignment: { horizontal: align, vertical: "center" }
+                        }
+                    };
+                }
+                currentRowIdx++;
+            });
+
+            ws["!ref"] = `A1:${lastColLetter}${currentRowIdx}`;
+            ws["!merges"] = [
+                { s: { r: 0, c: 0 }, e: { r: 0, c: totalCols - 1 } },
+                { s: { r: 1, c: 0 }, e: { r: 1, c: totalCols - 1 } }
+            ];
+            ws["!cols"] = colWidths.map(w => ({ wch: w }));
+            ws["!rows"] = [{ hpt: 28 }, { hpt: 20 }, { hpt: 10 }, { hpt: 24 }];
+            return ws;
+        }
+
+        // 1. SPESE
+        const totSpese = d.spese.reduce((sum, s) => sum + s.amount, 0);
+        const residuoProgetto = d.budgetIniziale - totSpese;
+        const wsSpese = buildStyledSheet(
+            "Rendicontazione Spese Progetto",
+            [
+                { label: "#", align: "center" },
+                { label: "Data", align: "center" },
+                { label: "Tipo Spesa / Descrizione", align: "left" },
+                { label: "Importo (€)", align: "right", type: "euro" }
+            ],
+            d.spese.map((s, idx) => ({ values: [idx + 1, s.date, s.type, s.amount] })),
+            [
+                {
+                    bg: "E2E8F0", fg: "991B1B",
+                    cells: [null, null, { v: "TOTALE SPESE:", align: "right" }, { v: totSpese, isEuro: true, align: "right" }]
+                },
+                {
+                    bg: "DCFCE7", fg: "166534",
+                    cells: [null, null, { v: "RESIDUO PROGETTO:", align: "right" }, { v: residuoProgetto, isEuro: true, align: "right" }]
+                }
+            ],
+            [8, 16, 42, 18]
+        );
+        XLSX.utils.book_append_sheet(wb, wsSpese, "Spese");
+
+        // 2. PREVENTIVI
+        const totPrev = d.preventivi.reduce((sum, p) => sum + p.prev, 0);
+        const totReale = d.preventivi.reduce((sum, p) => sum + p.real, 0);
+        const wsPrev = buildStyledSheet(
+            "Preventivo Spese Progetto & Spesa Reale",
+            [
+                { label: "Voce / Descrizione", align: "left" },
+                { label: "Importo Preventivo (€)", align: "right", type: "euro" },
+                { label: "Spesa Reale (€)", align: "right", type: "euro" }
+            ],
+            d.preventivi.map(p => ({ values: [p.desc, p.prev, p.real], _bold: !!p.isContract })),
+            [
+                {
+                    bg: "E2E8F0", fg: "0F172A",
+                    cells: [{ v: "TOTALE:", align: "right" }, { v: totPrev, isEuro: true, align: "right" }, { v: totReale, isEuro: true, align: "right" }]
+                }
+            ],
+            [44, 22, 22]
+        );
+        XLSX.utils.book_append_sheet(wb, wsPrev, "Preventivi");
+
+        // 3. DOMOTICA (UNO O PIÙ FINANZIAMENTI)
         d.domoticaFinanziamenti.forEach((f, idx) => {
-            let domData = f.items.map(item => ({ "Opzione / Smart Oggetto": item.name, "Costo (€)": item.amount }));
-            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(domData), `Domotica ${idx+1}`);
+            const totScelte = f.items.reduce((sum, item) => sum + item.amount, 0);
+            const residuoDom = f.finanziato - totScelte;
+            const sheetName = (d.domoticaFinanziamenti.length === 1 ? "Domotica" : `Domotica ${idx + 1}`).slice(0, 31);
+            const wsDom = buildStyledSheet(
+                `Domotica & Informatica — ${f.titolo}`,
+                [
+                    { label: "Opzione / Smart Oggetto", align: "left" },
+                    { label: "Costo / Importo (€)", align: "right", type: "euro" }
+                ],
+                f.items.map(item => ({ values: [item.name, item.amount] })),
+                [
+                    {
+                        bg: "DBEAFE", fg: "1E40AF",
+                        cells: [{ v: "FINANZIATO:", align: "right" }, { v: f.finanziato, isEuro: true, align: "right" }]
+                    },
+                    {
+                        bg: "E2E8F0", fg: "1E3A8A",
+                        cells: [{ v: "TOTALE SCELTE:", align: "right" }, { v: totScelte, isEuro: true, align: "right" }]
+                    },
+                    {
+                        bg: "CFF4FC", fg: "055160",
+                        cells: [{ v: "RESIDUO:", align: "right" }, { v: residuoDom, isEuro: true, align: "right" }]
+                    }
+                ],
+                [42, 22]
+            );
+            XLSX.utils.book_append_sheet(wb, wsDom, sheetName);
         });
 
-        let p1Data = d.prospetto1.map(item => ({ "Voce": item.desc, "%": item.perc, "Preventivo (€)": d.budgetIniziale * (item.perc/100), "Reale (€)": item.real }));
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(p1Data), "Prospetto 1");
+        // 4. PROSPETTO 1
+        const p1TotPerc = d.prospetto1.reduce((s, x) => s + x.perc, 0);
+        const p1TotPrev = d.prospetto1.reduce((s, x) => s + d.budgetIniziale * (x.perc / 100), 0);
+        const p1TotReal = d.prospetto1.reduce((s, x) => s + x.real, 0);
+        const wsP1 = buildStyledSheet(
+            `Prospetto 1 (Budget Iniziale: € ${d.budgetIniziale.toFixed(2)})`,
+            [
+                { label: "Voce", align: "left" },
+                { label: "%", align: "right", type: "perc" },
+                { label: "Preventivo (€)", align: "right", type: "euro" },
+                { label: "Reale (€)", align: "right", type: "euro" }
+            ],
+            d.prospetto1.map(item => ({ values: [item.desc, item.perc, d.budgetIniziale * (item.perc / 100), item.real] })),
+            [
+                {
+                    bg: "E2E8F0", fg: "0F172A",
+                    cells: [
+                        { v: "TOTALE:", align: "right" },
+                        { v: p1TotPerc, align: "right" },
+                        { v: p1TotPrev, isEuro: true, align: "right" },
+                        { v: p1TotReal, isEuro: true, align: "right" }
+                    ]
+                }
+            ],
+            [36, 12, 20, 20]
+        );
+        XLSX.utils.book_append_sheet(wb, wsP1, "Prospetto 1");
 
-        let p16Data = d.prospetto16.map(item => ({ "Voce": item.desc, "%": item.perc, "Preventivo (€)": d.budgetIniziale * (item.perc/100), "Reale (€)": item.real }));
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(p16Data), "Prospetto 16 Ore");
+        // 5. PROSPETTO 16 ORE
+        const p16TotPerc = d.prospetto16.reduce((s, x) => s + x.perc, 0);
+        const p16TotPrev = d.prospetto16.reduce((s, x) => s + d.budgetIniziale * (x.perc / 100), 0);
+        const p16TotReal = d.prospetto16.reduce((s, x) => s + x.real, 0);
+        const wsP16 = buildStyledSheet(
+            `Prospetto 16 Ore (Budget Iniziale: € ${d.budgetIniziale.toFixed(2)})`,
+            [
+                { label: "Voce", align: "left" },
+                { label: "%", align: "right", type: "perc" },
+                { label: "Preventivo (€)", align: "right", type: "euro" },
+                { label: "Reale (€)", align: "right", type: "euro" }
+            ],
+            d.prospetto16.map(item => ({ values: [item.desc, item.perc, d.budgetIniziale * (item.perc / 100), item.real] })),
+            [
+                {
+                    bg: "E2E8F0", fg: "0F172A",
+                    cells: [
+                        { v: "TOTALE:", align: "right" },
+                        { v: p16TotPerc, align: "right" },
+                        { v: p16TotPrev, isEuro: true, align: "right" },
+                        { v: p16TotReal, isEuro: true, align: "right" }
+                    ]
+                }
+            ],
+            [36, 12, 20, 20]
+        );
+        XLSX.utils.book_append_sheet(wb, wsP16, "Prospetto 16 Ore");
 
-        let contiData = d.contiBancari.map(c => ({ "Nome Conto": c.name, "Importo (€)": c.amount }));
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(contiData), "Conti");
-
-        let calData = [];
-        Object.keys(d.calendarData).forEach(dateStr => {
-            let item = d.calendarData[dateStr];
-            calData.push({ "Data": dateStr, "Ore Lavorate": item.hours, "Stato": item.status, "Note": item.note || "" });
+        // 6. CONTI E SALDI BANCARI
+        let totAltreVoci = 0, contoAleLordo = 0;
+        d.contiBancari.forEach(item => {
+            if (item.isContoAle) contoAleLordo = item.amount;
+            else totAltreVoci += item.amount;
         });
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(calData), "Registro Lavoro");
+        const saldoBanca = contoAleLordo - residuoProgetto;
+        const totaleDisponibile = saldoBanca + totAltreVoci;
 
-        XLSX.writeFile(wb, `PROVI_Tutte_Le_Schede_${currentYearKey}.xlsx`);
+        const wsConti = buildStyledSheet(
+            "Conti e Saldi Bancari",
+            [
+                { label: "Voce / Conto", align: "left" },
+                { label: "Importo (€)", align: "right", type: "euro" }
+            ],
+            d.contiBancari.map(c => ({ values: [c.name, c.amount], _bold: !!c.isContoAle })),
+            [
+                { bg: "FEF3C7", fg: "991B1B", cells: [{ v: "Conto Ale Lordo:", align: "right" }, { v: contoAleLordo, isEuro: true, align: "right" }] },
+                { bg: "FEF3C7", fg: "991B1B", cells: [{ v: "- Meno Residuo Progetto:", align: "right" }, { v: -residuoProgetto, isEuro: true, align: "right" }] },
+                { bg: "CFF4FC", fg: "055160", cells: [{ v: "= Saldo Banca (Conto Ale Netto):", align: "right" }, { v: saldoBanca, isEuro: true, align: "right" }] },
+                { bg: "D1E7DD", fg: "0F5132", cells: [{ v: "TOTALE COMPLESSIVO DISPONIBILE:", align: "right" }, { v: totaleDisponibile, isEuro: true, align: "right" }] }
+            ],
+            [38, 22]
+        );
+        XLSX.utils.book_append_sheet(wb, wsConti, "Conti");
+
+        // 7. REGISTRO PRESENZE
+        const dayNames = ["Domenica", "Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato"];
+        const sortedDates = Object.keys(d.calendarData).sort();
+        let totOre = 0;
+        const calRows = sortedDates.map(dateStr => {
+            const item = d.calendarData[dateStr];
+            const hrs = parseFloat(item.hours) || 0;
+            totOre += hrs;
+            const parts = dateStr.split("-");
+            const dt = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+            const gName = isNaN(dt.getTime()) ? "" : dayNames[dt.getDay()];
+
+            let rowBg = "FFFFFF";
+            let rowColor = "0F172A";
+            if (item.status === "ferie") { rowBg = "D1E7DD"; rowColor = "0F5132"; }
+            else if (item.status === "malattia") { rowBg = "FFE5D0"; rowColor = "843200"; }
+            else if (item.status === "recupero") { rowBg = "E2E3E5"; rowColor = "41464B"; }
+
+            return {
+                values: [dateStr, gName, hrs, item.status || "ordinario", item.note || ""],
+                _rowBg: rowBg,
+                _rowColor: rowColor,
+                _bold: item.status !== "ordinario"
+            };
+        });
+
+        const wsCal = buildStyledSheet(
+            "Registro Giornate di Lavoro e Presenze",
+            [
+                { label: "Data", align: "center" },
+                { label: "Giorno", align: "center" },
+                { label: "Ore Lav.", align: "center" },
+                { label: "Stato", align: "center" },
+                { label: "Note", align: "left" }
+            ],
+            calRows,
+            [
+                {
+                    bg: "E2E8F0", fg: "1E3A8A",
+                    cells: [null, { v: "TOTALE ORE:", align: "right" }, { v: totOre, align: "center" }, null, null]
+                }
+            ],
+            [15, 14, 12, 16, 36]
+        );
+        XLSX.utils.book_append_sheet(wb, wsCal, "Registro Lavoro");
+
+        XLSX.writeFile(wb, `PROVI_Report_${currentYearKey}.xlsx`);
     }
 
     // --- PERSISTENZA E LOCAL STORAGE ---
