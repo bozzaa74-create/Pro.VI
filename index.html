@@ -182,6 +182,7 @@
                     <h1 class="fw-bold fs-5 mb-0"><i class="fa-solid fa-calculator me-2 text-warning"></i>PRO.VI</h1>
                     <p class="text-xs text-light mb-0" style="font-size: 0.65rem;">Gestione Finanziaria e Presenze</p>
                 </div>
+                <span id="syncStatusBadge" class="badge bg-secondary ms-2" style="font-size: 0.65rem;">Locale</span>
             </div>
             <!-- Selettore Anno -->
             <div>
@@ -195,8 +196,9 @@
         </div>
         
         <!-- Pulsanti Azione Header -->
-        <div class="d-flex flex-wrap justify-content-end align-items-center gap-1.5 w-100 border-top border-secondary pt-2 pt-md-0 border-md-0">
+        <div class="d-flex flex-wrap justify-content-end align-items-center gap-1 w-100 border-top border-secondary pt-2 pt-md-0 border-md-0">
             <button type="button" onclick="googleSignIn()" id="googleSignInBtn" class="btn btn-light btn-sm fw-semibold shadow-sm" style="font-size:0.75rem;">Accedi Google</button>
+            <button type="button" onclick="forceSaveToDrive()" id="saveNowHeaderBtn" class="btn btn-warning btn-sm fw-bold shadow-sm" style="font-size:0.75rem;" title="Salva immediatamente su Google Drive"><i class="fa-solid fa-cloud-arrow-up me-1"></i>Salva su Cloud</button>
             <button onclick="exportData()" class="btn btn-outline-light btn-sm fw-bold text-black bg-white" style="font-size:0.75rem;">Backup</button>
             <button onclick="document.getElementById('importFile').click()" class="btn btn-outline-light btn-sm fw-bold text-black bg-white" style="font-size:0.75rem;">Importa</button>
             <input id="importFile" type="file" accept=".json,application/json" class="hide" onchange="importData(event)">
@@ -558,7 +560,10 @@
         <!-- SCHEDA 7: GOOGLE DRIVE & CLOUD SYNC -->
         <div class="tab-pane fade d-print-none" id="cloud-pane" role="tabpanel">
             <div class="table-container" style="max-width: 600px; margin: 0 auto;">
-                <h4 class="fw-bold text-dark mb-3 fs-5"><i class="fa-solid fa-cloud text-success me-2"></i>Sincronizzazione Google Drive</h4>
+                <div class="d-flex justify-content-between align-items-center mb-3">
+                    <h4 class="fw-bold text-dark mb-0 fs-5"><i class="fa-solid fa-cloud text-success me-2"></i>Sincronizzazione Google Drive</h4>
+                    <span id="cloudTabBadge" class="badge bg-secondary">Non collegato</span>
+                </div>
                 <p class="small text-muted">Accedi con il tuo account Google per sincronizzare tutti i dati dell'app (spese, preventivi, domotica, presenze) su tutti i tuoi dispositivi in modo sicuro e privato (`appDataFolder`).</p>
                 
                 <div id="configFields" class="mb-3">
@@ -576,13 +581,13 @@
                 <p id="googleStatus" role="status" class="small text-muted fw-bold mb-3">Non collegato a Google Drive.</p>
                 
                 <div class="row g-2 mb-3">
-                    <div class="col-6"><button onclick="driveBackup()" class="btn btn-success btn-sm w-100 fw-semibold"><i class="fa-solid fa-cloud-arrow-up me-1"></i>Backup su Drive</button></div>
+                    <div class="col-6"><button onclick="forceSaveToDrive()" class="btn btn-warning btn-sm w-100 fw-semibold"><i class="fa-solid fa-cloud-arrow-up me-1"></i>Salva su Cloud</button></div>
                     <div class="col-6"><button onclick="driveRestore()" class="btn btn-outline-success btn-sm w-100 fw-semibold"><i class="fa-solid fa-cloud-arrow-down me-1"></i>Ripristina</button></div>
                 </div>
                 
                 <div class="form-check mb-3">
                     <input id="autoSync" type="checkbox" checked class="form-check-input" onchange="saveAutoSync()">
-                    <label class="form-check-label small text-muted" for="autoSync">Sincronizza automaticamente ogni 5 secondi mentre l'app è aperta.</label>
+                    <label class="form-check-label small text-muted" for="autoSync">Sincronizzazione intelligente (debounce 4 secondi solo dopo modifiche effettive, senza polling continuo).</label>
                 </div>
             </div>
         </div>
@@ -634,6 +639,81 @@
 <script>
     let currentYearKey = "2026-2027";
     let allYearsData = {};
+
+    // --- STATO SINCRONIZZAZIONE OTTIMIZZATA ---
+    let tokenClient = null;
+    let accessToken = null;
+    let driveFileId = null;
+    let syncTimer = null;
+    let lastCloudModified = "";
+    let lastLocalEdit = 0;
+    let isDirty = false;
+    let isSyncing = false;
+    let lastSyncedHash = "";
+
+    function computeDataHash(dataObj) {
+        const str = JSON.stringify(dataObj || {});
+        let hash = 5381;
+        for (let i = 0; i < str.length; i++) {
+            hash = ((hash << 5) + hash) ^ str.charCodeAt(i);
+        }
+        return (hash >>> 0).toString(16) + "_" + str.length;
+    }
+
+    function updateSyncUI(state, customMsg = "") {
+        const headerBadge = document.getElementById("syncStatusBadge");
+        const tabBadge = document.getElementById("cloudTabBadge");
+        const statusText = document.getElementById("googleStatus");
+        const saveNowBtn = document.getElementById("saveNowHeaderBtn");
+
+        if (saveNowBtn) {
+            saveNowBtn.disabled = isSyncing;
+        }
+
+        let badgeClass = "bg-secondary";
+        let badgeLabel = "Locale";
+        let textMsg = customMsg;
+
+        switch (state) {
+            case "disconnected":
+                badgeClass = "bg-secondary";
+                badgeLabel = "Solo locale";
+                if (!textMsg) textMsg = "Non collegato a Google Drive. I dati sono salvati in locale.";
+                break;
+            case "synced":
+                badgeClass = "bg-success";
+                badgeLabel = "Sincronizzato";
+                if (!textMsg) textMsg = "Tutte le modifiche sono sincronizzate su Google Drive.";
+                break;
+            case "dirty":
+                badgeClass = "bg-warning text-dark";
+                badgeLabel = "Da salvare";
+                if (!textMsg) textMsg = "Modifiche locali in attesa di sincronizzazione (debounce 4s)…";
+                break;
+            case "syncing":
+                badgeClass = "bg-info text-dark";
+                badgeLabel = "Salvataggio…";
+                if (!textMsg) textMsg = "Sincronizzazione con Google Drive in corso…";
+                break;
+            case "error":
+                badgeClass = "bg-danger";
+                badgeLabel = "Errore sync";
+                if (!textMsg) textMsg = "Errore durante la sincronizzazione con Google Drive.";
+                break;
+        }
+
+        if (headerBadge) {
+            headerBadge.className = `badge ${badgeClass} ms-2`;
+            headerBadge.textContent = badgeLabel;
+        }
+        if (tabBadge) {
+            tabBadge.className = `badge ${badgeClass}`;
+            tabBadge.textContent = badgeLabel;
+        }
+        if (statusText && textMsg) {
+            statusText.textContent = textMsg;
+        }
+    }
 
     function getDefaultYearData() {
         return {
@@ -697,8 +777,6 @@
         };
     }
 
-    let tokenClient = null, accessToken = null, driveFileId = null, syncTimer = null, pollTimer = null, lastCloudModified = "", syncBusy = false, lastLocalEdit = 0;
-
     function getActiveData() {
         if (!allYearsData[currentYearKey]) {
             allYearsData[currentYearKey] = getDefaultYearData();
@@ -738,6 +816,7 @@
         loadLocalData();
         initMonthSelect();
         renderAll();
+        updateSyncUI("disconnected");
         
         let savedId = localStorage.getItem("provi_google_client_id") || "";
         if(savedId) {
@@ -746,6 +825,48 @@
             loadGoogleLibrary().then(() => {
                 if(initGoogle()) restoreGoogleSession();
             }).catch(()=>{});
+        }
+    });
+
+    // --- RIALLINEAMENTO E PULIZIA AL CAMBIO SCHEDA / USCITA ---
+    document.addEventListener("visibilitychange", function() {
+        if (!accessToken) return;
+        if (document.visibilityState === "visible") {
+            if (isDirty) {
+                scheduleSync();
+            } else {
+                syncFromCloud();
+            }
+        } else if (document.visibilityState === "hidden") {
+            if (syncTimer) {
+                clearTimeout(syncTimer);
+                syncTimer = null;
+            }
+            if (isDirty && !isSyncing) {
+                driveBackup(true);
+            }
+        }
+    });
+
+    window.addEventListener("pagehide", function() {
+        if (syncTimer) {
+            clearTimeout(syncTimer);
+            syncTimer = null;
+        }
+        if (accessToken && isDirty && !isSyncing) {
+            driveBackup(true);
+        }
+    });
+
+    window.addEventListener("beforeunload", function(e) {
+        if (accessToken && isDirty) {
+            if (syncTimer) {
+                clearTimeout(syncTimer);
+                syncTimer = null;
+            }
+            driveBackup(true);
+            e.preventDefault();
+            e.returnValue = "";
         }
     });
 
@@ -856,20 +977,17 @@
             const totalCols = headers.length;
             const lastColLetter = XLSX.utils.encode_col(totalCols - 1);
 
-            // Riga 1: Titolo
             ws["A1"] = { v: `PRO.VI — ${sheetTitle}`, t: "s", s: titleStyle };
             for (let c = 1; c < totalCols; c++) {
                 ws[XLSX.utils.encode_cell({ r: 0, c })] = { v: "", t: "s", s: titleStyle };
             }
 
-            // Riga 2: Anno e Data
             const metaText = `Anno di riferimento: ${currentYearKey}   |   Esportato il: ${exportDateStr}`;
             ws["A2"] = { v: metaText, t: "s", s: metaStyle };
             for (let c = 1; c < totalCols; c++) {
                 ws[XLSX.utils.encode_cell({ r: 1, c })] = { v: "", t: "s", s: metaStyle };
             }
 
-            // Riga 4 (indice 3): Intestazioni tabella
             const headerRowIdx = 3;
             headers.forEach((h, cIdx) => {
                 ws[XLSX.utils.encode_cell({ r: headerRowIdx, c: cIdx })] = {
@@ -879,7 +997,6 @@
                 };
             });
 
-            // Righe dati
             let currentRowIdx = headerRowIdx + 1;
             rowsData.forEach((rowObj, rIdx) => {
                 const zebraBg = rIdx % 2 === 1 ? "F8FAFC" : "FFFFFF";
@@ -926,7 +1043,6 @@
                 currentRowIdx++;
             });
 
-            // Righe totali / riepilogo
             (totalRowsConfig || []).forEach(totCfg => {
                 const bg = totCfg.bg || "E2E8F0";
                 const fg = totCfg.fg || "0F172A";
@@ -959,7 +1075,6 @@
             return ws;
         }
 
-        // 1. SPESE
         const totSpese = d.spese.reduce((sum, s) => sum + s.amount, 0);
         const residuoProgetto = d.budgetIniziale - totSpese;
         const wsSpese = buildStyledSheet(
@@ -985,7 +1100,6 @@
         );
         XLSX.utils.book_append_sheet(wb, wsSpese, "Spese");
 
-        // 2. PREVENTIVI
         const totPrev = d.preventivi.reduce((sum, p) => sum + p.prev, 0);
         const totReale = d.preventivi.reduce((sum, p) => sum + p.real, 0);
         const wsPrev = buildStyledSheet(
@@ -1006,7 +1120,6 @@
         );
         XLSX.utils.book_append_sheet(wb, wsPrev, "Preventivi");
 
-        // 3. DOMOTICA (UNO O PIÙ FINANZIAMENTI)
         d.domoticaFinanziamenti.forEach((f, idx) => {
             const totScelte = f.items.reduce((sum, item) => sum + item.amount, 0);
             const residuoDom = f.finanziato - totScelte;
@@ -1037,7 +1150,6 @@
             XLSX.utils.book_append_sheet(wb, wsDom, sheetName);
         });
 
-        // 4. PROSPETTO 1
         const p1TotPerc = d.prospetto1.reduce((s, x) => s + x.perc, 0);
         const p1TotPrev = d.prospetto1.reduce((s, x) => s + d.budgetIniziale * (x.perc / 100), 0);
         const p1TotReal = d.prospetto1.reduce((s, x) => s + x.real, 0);
@@ -1065,7 +1177,6 @@
         );
         XLSX.utils.book_append_sheet(wb, wsP1, "Prospetto 1");
 
-        // 5. PROSPETTO 16 ORE
         const p16TotPerc = d.prospetto16.reduce((s, x) => s + x.perc, 0);
         const p16TotPrev = d.prospetto16.reduce((s, x) => s + d.budgetIniziale * (x.perc / 100), 0);
         const p16TotReal = d.prospetto16.reduce((s, x) => s + x.real, 0);
@@ -1093,7 +1204,6 @@
         );
         XLSX.utils.book_append_sheet(wb, wsP16, "Prospetto 16 Ore");
 
-        // 6. CONTI E SALDI BANCARI
         let totAltreVoci = 0, contoAleLordo = 0;
         d.contiBancari.forEach(item => {
             if (item.isContoAle) contoAleLordo = item.amount;
@@ -1119,7 +1229,6 @@
         );
         XLSX.utils.book_append_sheet(wb, wsConti, "Conti");
 
-        // 7. REGISTRO PRESENZE
         const dayNames = ["Domenica", "Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato"];
         const sortedDates = Object.keys(d.calendarData).sort();
         let totOre = 0;
@@ -1168,13 +1277,25 @@
         XLSX.writeFile(wb, `PROVI_Report_${currentYearKey}.xlsx`);
     }
 
-    // --- PERSISTENZA E LOCAL STORAGE ---
-    function persistData() {
+    // --- PERSISTENZA ISTANTANEA IN LOCAL STORAGE + DIRTY TRACKING ---
+    function persistData(skipCloud = false) {
         let stateObj = { format: "provi-multi-year", version: 2, allYearsData };
         localStorage.setItem("provi_multi_state", JSON.stringify(stateObj));
-        lastLocalEdit = Date.now();
-        localStorage.setItem("provi_local_edit", String(lastLocalEdit));
-        if(accessToken) scheduleSync();
+
+        if (skipCloud) {
+            return;
+        }
+
+        const currentHash = computeDataHash(allYearsData);
+        if (currentHash !== lastSyncedHash) {
+            isDirty = true;
+            lastLocalEdit = Date.now();
+            localStorage.setItem("provi_local_edit", String(lastLocalEdit));
+            if (accessToken) {
+                updateSyncUI("dirty");
+                scheduleSync();
+            }
+        }
     }
 
     function loadLocalData() {
@@ -1206,6 +1327,8 @@
             }
         } catch(e) {}
         lastLocalEdit = Number(localStorage.getItem("provi_local_edit") || 0);
+        lastSyncedHash = computeDataHash(allYearsData);
+        isDirty = false;
         let savedId = localStorage.getItem("provi_google_client_id") || "";
         document.getElementById("clientId").value = savedId;
         document.getElementById("configNotice").classList.toggle("hide", !!savedId);
@@ -1277,25 +1400,31 @@
         if(!id) {
             localStorage.removeItem("provi_google_client_id");
             document.getElementById("configNotice").classList.remove("hide");
-            document.getElementById("googleStatus").textContent = "Inserisci il Client ID OAuth.";
+            updateSyncUI("disconnected", "Inserisci il Client ID OAuth.");
             return;
         }
         localStorage.setItem("provi_google_client_id", id);
         document.getElementById("configNotice").classList.add("hide");
-        document.getElementById("googleStatus").textContent = "Configurazione salvata. Inizializzazione Google…";
+        updateSyncUI("disconnected", "Configurazione salvata. Inizializzazione Google…");
         loadGoogleLibrary().then(() => {
             if(initGoogle() && tokenClient) {
                 showSavedGoogleConfig();
-                document.getElementById("googleStatus").textContent = "Pronto. Premi «Accedi con Google».";
+                updateSyncUI("disconnected", "Pronto. Premi «Accedi Google».");
             }
         }).catch(e => {
-            document.getElementById("googleStatus").textContent = "Errore caricamento Google: " + e.message;
+            updateSyncUI("error", "Errore caricamento Google: " + e.message);
         });
     }
 
     function saveAutoSync() {
-        localStorage.setItem("provi_auto_sync", document.getElementById("autoSync").checked ? "true" : "false");
-        if(accessToken) scheduleSync();
+        const enabled = document.getElementById("autoSync").checked;
+        localStorage.setItem("provi_auto_sync", enabled ? "true" : "false");
+        if (enabled && accessToken && isDirty) {
+            scheduleSync();
+        } else if (!enabled && syncTimer) {
+            clearTimeout(syncTimer);
+            syncTimer = null;
+        }
     }
 
     function loadGoogleLibrary() {
@@ -1338,12 +1467,12 @@
                     if(response.error) {
                         accessToken = null;
                         setGoogleConnectedUI(false);
-                        document.getElementById("googleStatus").textContent = "Accesso non riuscito. Premi Accedi con Google.";
+                        updateSyncUI("disconnected", "Accesso non riuscito. Premi Accedi Google.");
                         return;
                     }
                     accessToken = response.access_token;
                     setGoogleConnectedUI(true);
-                    document.getElementById("googleStatus").textContent = "Account Google collegato. Sincronizzazione in corso…";
+                    updateSyncUI("syncing", "Account Google collegato. Riallineamento iniziale…");
                     await startLiveSync();
                 }
             });
@@ -1362,7 +1491,9 @@
     async function googleSignIn() {
         let id = document.getElementById("clientId").value.trim() || localStorage.getItem("provi_google_client_id") || "";
         if(!id) {
-            alert("Inserisci prima il Client ID OAuth.");
+            const cloudTab = document.getElementById("cloud-tab");
+            if (cloudTab) bootstrap.Tab.getOrCreateInstance(cloudTab).show();
+            updateSyncUI("disconnected", "Inserisci prima il Client ID OAuth nella scheda Cloud.");
             return;
         }
         localStorage.setItem("provi_google_client_id", id);
@@ -1373,21 +1504,21 @@
     }
 
     function googleSignOut() {
-        if(pollTimer) clearInterval(pollTimer);
-        pollTimer = null;
-        if(syncTimer) clearTimeout(syncTimer);
-        syncTimer = null;
+        if(syncTimer) {
+            clearTimeout(syncTimer);
+            syncTimer = null;
+        }
         if(accessToken && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(accessToken, ()=>{});
         accessToken = null;
         tokenClient = null;
         setGoogleConnectedUI(false);
-        document.getElementById("googleStatus").textContent = "Disconnesso da Google Drive.";
+        updateSyncUI("disconnected", "Disconnesso da Google Drive.");
     }
 
     async function api(url, options = {}) {
         if(!accessToken) throw Error("Non connesso a Google.");
         let r = await fetch(url, { ...options, headers: { Authorization: "Bearer " + accessToken, ...(options.headers || {}) } });
-        if(r.status === 401) { accessToken = null; throw Error("Sessione Google scaduta."); }
+        if(r.status === 401) { accessToken = null; setGoogleConnectedUI(false); throw Error("Sessione Google scaduta."); }
         if(!r.ok) throw Error("Errore Google Drive (" + r.status + ")");
         return r.status === 204 ? null : r.json();
     }
@@ -1398,12 +1529,25 @@
         return x.files?.[0] || null;
     }
 
-    async function driveBackup(silent = false) {
+    async function driveBackup(silent = false, force = false) {
+        if (!accessToken) {
+            if (!silent) {
+                updateSyncUI("disconnected", "Accedi con Google per salvare su Cloud.");
+                const cloudTab = document.getElementById("cloud-tab");
+                if (cloudTab) bootstrap.Tab.getOrCreateInstance(cloudTab).show();
+            }
+            return;
+        }
+        if (isSyncing) return;
+
+        const currentHash = computeDataHash(allYearsData);
+        if (!force && (!isDirty || currentHash === lastSyncedHash)) {
+            return;
+        }
+
         try {
-            if(!accessToken) throw Error("Accedi prima a Google.");
-            if(syncBusy) return;
-            syncBusy = true;
-            if(!silent) document.getElementById("googleStatus").textContent = "Backup su Drive in corso…";
+            isSyncing = true;
+            updateSyncUI("syncing", force ? "Salvataggio manuale su Cloud in corso…" : "Sincronizzazione su Drive in corso…");
             
             let file = await findDriveFile();
             let stamp = new Date().toISOString();
@@ -1417,17 +1561,30 @@
                 headers: { Authorization: "Bearer " + accessToken, "Content-Type": "multipart/related; boundary=" + boundary },
                 body: `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n${content}\r\n--${boundary}--`
             });
-            if(!resp.ok) throw Error("Backup fallito.");
+            if(!resp.ok) throw Error("Backup su Drive fallito (" + resp.status + ").");
             let result = await resp.json();
             driveFileId = result.id;
             let fresh = await findDriveFile();
             lastCloudModified = fresh?.modifiedTime || stamp;
-            if(!silent) document.getElementById("googleStatus").textContent = "Backup su Drive completato con successo!";
+
+            lastSyncedHash = currentHash;
+            isDirty = false;
+            const timeStr = new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+            updateSyncUI("synced", `Salvato su Google Drive alle ${timeStr}.`);
         } catch(e) {
-            if(!silent) document.getElementById("googleStatus").textContent = e.message;
+            updateSyncUI("error", e.message || "Errore durante il salvataggio su Drive.");
         } finally {
-            syncBusy = false;
+            isSyncing = false;
+            updateSyncUI(isDirty ? "dirty" : (accessToken ? "synced" : "disconnected"));
         }
+    }
+
+    function forceSaveToDrive() {
+        if (syncTimer) {
+            clearTimeout(syncTimer);
+            syncTimer = null;
+        }
+        driveBackup(false, true);
     }
 
     async function readCloud() {
@@ -1453,55 +1610,81 @@
                 calendarData: data.calendarData || {}
             };
         }
-        persistData();
+        lastSyncedHash = computeDataHash(allYearsData);
+        isDirty = false;
+        persistData(true);
         renderAll();
         lastCloudModified = file.modifiedTime || data.updatedAt || "";
-        if(!quiet) document.getElementById("googleStatus").textContent = "Ripristino da Drive completato.";
+        const timeStr = new Date().toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+        updateSyncUI("synced", quiet ? `Riallineato con Google Drive alle ${timeStr}.` : `Ripristino da Drive completato alle ${timeStr}.`);
     }
 
     async function driveRestore() {
         try {
             if(!accessToken) throw Error("Accedi prima a Google.");
-            document.getElementById("googleStatus").textContent = "Ricerca backup su Drive…";
+            updateSyncUI("syncing", "Ricerca backup su Drive…");
             let file = await findDriveFile();
             if(!file) throw Error("Nessun backup trovato su Google Drive.");
             let data = await api("https://www.googleapis.com/drive/v3/files/" + file.id + "?alt=media");
-            if(!confirm("Vuoi ripristinare i dati da Google Drive? I dati locali verranno sovrascritti.")) return;
+            if(!confirm("Vuoi ripristinare i dati da Google Drive? I dati locali verranno sovrascritti.")) {
+                updateSyncUI(isDirty ? "dirty" : "synced");
+                return;
+            }
             await applyCloud(data, file);
         } catch(e) {
-            document.getElementById("googleStatus").textContent = e.message;
+            updateSyncUI("error", e.message);
         }
     }
 
     async function syncFromCloud() {
-        if(!accessToken || syncBusy || document.hidden) return;
+        if(!accessToken || isSyncing || document.hidden) return;
         try {
             let res = await readCloud();
             if(!res) return;
             let cloudTime = Date.parse(res.data.updatedAt || res.file.modifiedTime || 0);
-            if(lastLocalEdit && lastLocalEdit > cloudTime) { scheduleSync(); return; }
+            if(isDirty && lastLocalEdit && lastLocalEdit > cloudTime) {
+                scheduleSync();
+                return;
+            }
             await applyCloud(res.data, res.file, true);
         } catch(e) {}
     }
 
     async function startLiveSync() {
         if(!accessToken) return;
-        if(pollTimer) clearInterval(pollTimer);
+        if(syncTimer) {
+            clearTimeout(syncTimer);
+            syncTimer = null;
+        }
         try {
             let file = await findDriveFile();
             if(file) {
                 let data = await api("https://www.googleapis.com/drive/v3/files/" + file.id + "?alt=media");
-                await applyCloud(data, file, true);
+                let cloudTime = Date.parse(data.updatedAt || file.modifiedTime || 0);
+                if (isDirty && lastLocalEdit && lastLocalEdit > cloudTime) {
+                    await driveBackup(true, true);
+                } else {
+                    await applyCloud(data, file, true);
+                }
             } else {
-                await driveBackup(true);
+                await driveBackup(true, true);
             }
-        } catch(e) {}
-        if(document.getElementById("autoSync").checked) pollTimer = setInterval(syncFromCloud, 5000);
+        } catch(e) {
+            updateSyncUI("error", "Errore nel riallineamento iniziale con Drive.");
+        }
     }
 
     function scheduleSync() {
-        clearTimeout(syncTimer);
-        syncTimer = setTimeout(() => driveBackup(true), 1200);
+        if (!accessToken) return;
+        if (!document.getElementById("autoSync").checked) return;
+        if (syncTimer) clearTimeout(syncTimer);
+        syncTimer = setTimeout(() => {
+            syncTimer = null;
+            const currentHash = computeDataHash(allYearsData);
+            if (isDirty && currentHash !== lastSyncedHash && !isSyncing) {
+                driveBackup(true, false);
+            }
+        }, 4000);
     }
 
     // --- LOGICA APPLICATIVA ---
@@ -1835,7 +2018,6 @@
             if (current.status === "ferie") ferieMese++;
             if (current.status === "malattia") malattiaMese++;
 
-            /* CLASSI COLORE PER RIGHE GIORNATE */
             let rowClass = current.status === "ferie" ? "bg-ferie" : current.status === "malattia" ? "bg-malattia" : current.status === "recupero" ? "bg-recupero" : "";
 
             tbody.innerHTML += `
